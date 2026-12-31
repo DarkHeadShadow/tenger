@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tenger – képernyőkímélő</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh}
+  #hint{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);
+    color:rgba(180,210,255,.7);font:14px system-ui,sans-serif;letter-spacing:.03em;
+    background:rgba(0,0,20,.35);padding:6px 14px;border-radius:20px;
+    transition:opacity 1.2s;pointer-events:none;white-space:nowrap}
+  body.idle{cursor:none}
+  body.idle #hint{opacity:0}
+  #err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;color:#9bf;font:16px system-ui}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">Kattints a teljes képernyőhöz · ↑/↓ hullámzás sebessége · N másik nézet</div>
+<div id="err">A böngésző nem támogatja a WebGL-t.</div>
+<script>
+(() => {
+  const c = document.getElementById('c');
+  const gl = c.getContext('webgl', {antialias:false, premultipliedAlpha:false});
+  if (!gl) { document.getElementById('err').style.display='flex'; return; }
+
+  const vs = `attribute vec2 a; void main(){ gl_Position = vec4(a,0.,1.); }`;
+  const fs = `
+  precision highp float;
+  uniform vec2 R; uniform float V;
+  // Az idő nem kerül be közvetlenül: a CPU dupla pontossággal számolja a fázisokat,
+  // és már egy periódusra visszavágva adja át. Így a kép napok múlva is ugyanolyan éles.
+  uniform float W[9];   // hullámfázisok (mod 2pi)
+  uniform vec2 S;       // alapdagály fázisai (mod 2pi)
+  uniform vec4 F;       // fényerek fázisai (mod 2pi)
+  uniform vec2 N[5];    // tajtékzaj eltolása oktávonként (mod 256)
+  uniform float Z;      // képzaj magja
+  uniform vec4 P;       // hullámmagasság, fényerek, tajték, fényerő (1 = alap)
+
+  const int WAVES = 9;
+
+  // egy hullámösszetevő: éles taraj, lapos völgy
+  float crest(float x, float ch){ return exp(ch*(sin(x)-1.0)); }
+
+  float height(vec2 p){
+    float h = 0.0;
+    float amp = 1.45, freq = 0.26, ch = 3.4;
+    float ang = 0.0;
+    for (int i = 0; i < WAVES; i++){
+      ang = float(i)*1.93 + 0.35;
+      // a fő hullámok nagyjából a néző felé haladnak
+      vec2 dir = normalize(vec2(sin(ang)*0.6, -1.0 + cos(ang)*0.35));
+      h += amp * crest(dot(p,dir)*freq + W[i], ch);
+      amp *= 0.58; freq *= 1.68; ch *= 0.82;
+    }
+    // lassú alapdagály
+    h += 0.7*sin(p.y*0.09 + S.x + sin(p.x*0.06 + S.y)*1.8);
+    return h*P.x;
+  }
+  float heightLo(vec2 p){ // olcsóbb változat a sugárkövetéshez
+    float h = 0.0, amp = 1.45, freq = 0.26, ch = 3.4;
+    for (int i = 0; i < 4; i++){
+      float ang = float(i)*1.93 + 0.35;
+      vec2 dir = normalize(vec2(sin(ang)*0.6, -1.0 + cos(ang)*0.35));
+      h += amp * crest(dot(p,dir)*freq + W[i], ch);
+      amp *= 0.58; freq *= 1.68; ch *= 0.82;
+    }
+    h += 0.7*sin(p.y*0.09 + S.x + sin(p.x*0.06 + S.y)*1.8);
+    return h*P.x;
+  }
+
+  // villámszerű fényerek (a koncert-háttér jellegzetessége)
+  #define TAU 6.28318530718
+  float filaments(vec2 uv){
+    vec2 p = mod(uv*TAU, TAU) - 250.0;
+    vec2 i = p; float c = 1.0, inten = .005;
+    for (int n = 0; n < 4; n++) {
+      float tt = n==0 ? F.x : n==1 ? F.y : n==2 ? F.z : F.w;
+      i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
+      c += 1.0 / length(vec2(-246.86 / (sin(i.x+tt)/inten), -246.86 / (cos(i.y+tt)/inten)));
+    }
+    c /= 4.0; c = 1.17 - pow(c, 1.4);
+    return pow(abs(c), 8.0);
+  }
+
+  float hash(vec2 p){ p = mod(p, 256.0); return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+  float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+  float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<5;i++){ s+=a*vnoise(p + N[i]); p*=2.03; a*=0.5; } return s; }
+
+  vec3 skyCol(vec3 r, vec3 L){
+    float g = max(dot(r, L), 0.0);
+    vec3 base = mix(vec3(0.01,0.02,0.08), vec3(0.018,0.055,0.22), smoothstep(-0.05, 0.35, r.y));
+    return base + vec3(0.15,0.45,1.0)*pow(g, 6.0)*1.4 + vec3(0.6,0.85,1.0)*pow(g, 60.0)*2.0;
+  }
+
+  void main(){
+    vec2 uv = (gl_FragCoord.xy - 0.5*R) / R.y;
+
+    // kamera: a víz fölött, lefelé néz, a horizont épp a kép fölött
+    float pitch = mix(-0.40, -0.80, V);
+    vec3 ro = vec3(0.0, mix(5.0, 10.0, V) + 4.5*max(P.x - 1.0, 0.0), 0.0);
+    vec3 rd = normalize(vec3(uv.x, uv.y, 1.25));
+    float cp = cos(pitch), sp = sin(pitch);
+    rd = vec3(rd.x, rd.y*cp + rd.z*sp, -rd.y*sp + rd.z*cp);
+    rd.z = rd.z; // előre = +z
+    vec3 L = normalize(vec3(0.15, 0.32, 1.0));   // fény szemből, alacsonyan
+
+    // sugárkövetés a hullámfelszínig
+    float d = 0.0; vec3 p = ro;
+    for (int i = 0; i < 90; i++){
+      p = ro + rd*d;
+      float dh = p.y - heightLo(p.xz);
+      if (dh < 0.01*d || d > 160.0) break;
+      d += dh * 0.45 / max(P.x, 1.0);
+    }
+    // a találat pontosítása: enélkül lépcsős törések látszanak a csillogásban
+    for (int i = 0; i < 4; i++){
+      p = ro + rd*d;
+      d += (p.y - heightLo(p.xz)) * 0.6 / max(P.x, 1.0);
+    }
+    p = ro + rd*d;
+
+    // normálvektor
+    float e = 0.02 + d*0.004;
+    float h0 = height(p.xz);
+    vec3 n = normalize(vec3(h0 - height(p.xz+vec2(e,0.0)), e, h0 - height(p.xz+vec2(0.0,e))));
+
+    vec3 r = reflect(rd, n);
+    float fres = 0.04 + 0.96*pow(1.0 - max(dot(n, -rd), 0.0), 4.0);
+
+    vec3 deep = vec3(0.002, 0.008, 0.035);
+    vec3 col = deep;
+
+    // fény átszűrődése a hullámtarajokon (vékony víz → izzó kék)
+    float hn = clamp(h0 / (2.0*P.x), 0.0, 1.3);
+    float sss = pow(max(dot(rd, L), 0.0)*0.5 + 0.5, 2.0) * smoothstep(0.25, 1.0, hn);
+    col += vec3(0.03, 0.20, 0.75) * sss * 0.9;
+
+    // tükröződés + csillogás
+    col += fres * skyCol(r, L);
+    float spec = pow(max(dot(r, L), 0.0), 120.0);
+    col += vec3(0.65, 0.88, 1.0) * spec * 2.2;
+
+    // elektromos fényerek a hullámok oldalán
+    float slope = 1.0 - n.y;
+    float fil = filaments(p.xz*vec2(0.06, 0.035)) * P.y;
+    col += vec3(0.10, 0.45, 1.0) * fil * (0.25 + 1.6*slope + 0.5*hn) * 0.9;
+    col += vec3(0.7, 0.9, 1.0) * pow(fil, 2.0) * smoothstep(0.3, 1.0, hn) * 0.5;
+
+    // fehér tajték a viharos tarajokon
+    float fn = fbm(p.xz*vec2(1.3, 3.6));
+    float foam = smoothstep(0.92, 1.15, hn + slope*0.3) * smoothstep(0.58, 0.82, fn) * P.z;
+    col += vec3(0.45, 0.68, 1.0) * foam * (0.5 + 0.6*max(dot(n, L), 0.0));
+
+    // köd a távolban
+    col = mix(col, vec3(0.003,0.010,0.045), 1.0 - exp(-d*0.022));
+    // vignetta
+    vec2 q = gl_FragCoord.xy / R - 0.5;
+    col *= 1.0 - dot(q, q)*1.1;
+
+    float nz = fract(sin(dot(gl_FragCoord.xy + Z, vec2(12.9898,78.233)))*43758.5453);
+    col += (nz - 0.5)/255.0;
+    gl_FragColor = vec4(pow(max(col*P.w, 0.0), vec3(0.9)), 1.0);
+  }`;
+
+  function sh(type, src){
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s);
+    return s;
+  }
+  const pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(pr); gl.useProgram(pr);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(pr, 'a');
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const U = {};
+  for (const k of ['R','V','W','S','F','N','Z','P']) U[k] = gl.getUniformLocation(pr, k);
+
+  // Az időt itt, dupla pontossággal vágjuk egy periódusra, hogy hosszú futás után se essen szét a kép.
+  const TAU = 2*Math.PI, wrap = (x, m) => ((x % m) + m) % m;
+  const W = new Float32Array(9), F = new Float32Array(4), N = new Float32Array(10);
+  function setPhases(t){
+    for (let i=0, f=0.26; i<9; i++, f*=1.68) W[i] = wrap(t*Math.sqrt(9.8*f)*1.25 + i*1.7, TAU);
+    for (let i=0; i<4; i++) F[i] = wrap((t*0.35+17)*(1-3.5/(i+1)), TAU);
+    for (let i=0, k=1; i<5; i++, k*=2.03){ N[2*i] = wrap(t*0.5*k, 256); N[2*i+1] = wrap(-t*1.6*k, 256); }
+    gl.uniform1fv(U.W, W); gl.uniform4fv(U.F, F); gl.uniform2fv(U.N, N);
+    gl.uniform2f(U.S, wrap(t*0.8, TAU), wrap(t*0.1, TAU));
+    gl.uniform1f(U.Z, wrap(t, 61));
+  }
+  gl.uniform4f(U.P, 1, 1, 1, 1);
+
+  function resize(){
+    const d = Math.min(window.devicePixelRatio || 1, 1.25);
+    c.width = Math.round(innerWidth*d); c.height = Math.round(innerHeight*d);
+    gl.viewport(0,0,c.width,c.height);
+  }
+  addEventListener('resize', resize); resize();
+
+  let speed = 1, sim = 0, last = performance.now();
+  let view = 0, viewTarget = 0;
+  function frame(now){
+    const dt = Math.min(0.1, (now-last)/1000); last = now;
+    sim += dt*speed;
+    view += (viewTarget - view) * Math.min(1, dt*1.5);
+    gl.uniform2f(U.R, c.width, c.height);
+    setPhases(sim);
+    gl.uniform1f(U.V, view);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  const fsToggle = () => {
+    try {
+      const el = document.documentElement;
+      if (!document.fullscreenElement) {
+        const r = (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+        if (r && r.catch) r.catch(()=>{});
+      } else document.exitFullscreen();
+    } catch(e) {}
+  };
+  addEventListener('click', fsToggle);
+  addEventListener('keydown', e => {
+    if (e.key==='f'||e.key==='F') fsToggle();
+    if (e.key==='n'||e.key==='N') viewTarget = viewTarget ? 0 : 1;
+    if (e.key==='ArrowUp') speed = Math.min(3, speed*1.25);
+    if (e.key==='ArrowDown') speed = Math.max(0.2, speed/1.25);
+  });
+  let idleT;
+  const wake = () => { document.body.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(()=>document.body.classList.add('idle'), 2500); };
+  addEventListener('mousemove', wake); wake();
+})();
+</script>
+</body>
+</html>
