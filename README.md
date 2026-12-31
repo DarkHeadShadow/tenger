@@ -8,7 +8,7 @@ Viharos, éjkék tengerfelszín izzó kék fényerekkel, végtelenített hullám
 
 ## Telepítés Windowsra
 
-1. Töltsd le a `tenger-windows.zip` fájlt a [Releases](../../releases) oldalról, és csomagold ki egy állandó helyre.
+1. Töltsd le a [tenger-windows.zip](https://github.com/DarkHeadShadow/tenger/raw/main/letoltes/tenger-windows.zip) fájlt, és csomagold ki egy állandó helyre.
 2. Kattints jobb gombbal a `Tenger.scr` fájlra, és válaszd a **Telepítés** menüpontot.
 3. Állítsd be a várakozási időt, majd kattints az OK gombra.
 
@@ -20,7 +20,7 @@ A **Beállítások…** gombbal élő előnézet mellett állítható a sebessé
 
 ## Telepítés Linuxra
 
-Töltsd le és csomagold ki a `tenger-linux.tar.gz` fájlt, majd:
+Töltsd le és csomagold ki a [tenger-linux.tar.gz](https://github.com/DarkHeadShadow/tenger/raw/main/letoltes/tenger-linux.tar.gz) fájlt, majd a kibontott mappában:
 
 ```sh
 sh install.sh
@@ -47,6 +47,7 @@ Az eredmény a `build/` mappába kerül.
 | `windows/` | a `.scr` program és a beállítóablak |
 | `linux/` | az X11-es program és a telepítő |
 | `web/` | a WebGL-változat |
+| `letoltes/` | a kész csomagok |
 
 A hullámok fázisait a processzor dupla pontossággal számolja, és egy periódusra vágva adja át a shadernek, ezért a kép napokig tartó futás után is éles marad.
 
